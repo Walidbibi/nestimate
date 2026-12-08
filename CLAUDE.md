@@ -117,6 +117,15 @@ Hors périmètre tant que ces objectifs ne changent pas : monétisation, analyti
 
 Les personas sont des **simulations** : elles génèrent des hypothèses, pas une validation utilisateur.
 
+### V2 — Compte et synchronisation (`js/sync.js`, branche `feature/v2`)
+
+- Supabase (projet `azwayllgjtkxloxflgkw`, Francfort). Schéma et RLS : `supabase/001_user_data.sql` ; test d'isolation : `supabase/test_isolation.sql`
+- Table `user_data` : une ligne par compte, les 3 blobs localStorage tels quels (`profiles`, `credits`, `biens`), `updated_at` fixé par le serveur
+- `saveCredits` / `saveBiens` / `_saveProfiles` appellent `syncNotify()` ; seul un contenu différent (JSON à clés triées) déclenche un envoi, 2 s après la dernière saisie
+- Garde-fou : rien n'est envoyé tant qu'un premier chargement du compte n'a pas réussi sur la page (`_sy_loadedOk`). Dernière sauvegarde gagne (`nestimate_sync` : `remoteAt`, `dirty`, `editedAt`)
+- Tous les identifiants internes de sync.js sont préfixés `_sy_` : les scripts partagent l'espace global (`main.js` déclare déjà `_hasData`)
+- Test de bout en bout : `tests/e2e_sync.js` (20 vérifications, nécessite de désactiver la confirmation email le temps du test)
+
 ---
 
 ## Structure des fichiers

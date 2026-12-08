@@ -153,7 +153,10 @@ function _sy_applyRemote(row, msg) {
 // Chargement du compte (démarrage, retour sur l'onglet, retour du réseau)
 async function _sy_pull() {
   if (!_sy_session) return;
+  // La librairie réessaie seule en cas d'échec réseau : si le compte tarde, on prévient
+  const slow = !_sy_loadedOk ? setTimeout(() => { if (!_sy_loadedOk && _sy_session) _sy_setStatus('offline'); }, 4000) : null;
   const { data, error } = await _sy_fetchRow();
+  clearTimeout(slow);
   if (error) {
     _sy_setStatus(_sy_loadedOk ? 'error' : 'offline');
     return;
@@ -195,6 +198,7 @@ async function _sy_boot() {
   if (_sy_recoveryPending) return;   // le lien « mot de passe oublié » est traité à part
   const st = _sy_syncState();
   _sy_session = session;
+  _sy_setStatus('pending');
   const check = await _sy_checkUser();
   if (check === 'invalid') {
     await _sy_sb.auth.signOut({ scope: 'local' });
@@ -394,7 +398,7 @@ function _sy_setStatus(s) {
     G('accountBtnLabel').textContent = _sy_STATUS_LABEL[s] || '';
     btn.title = s === 'anon' ? 'Sauvegarder pour retrouver vos données sur vos autres appareils'
       : s === 'error' ? 'Nouvel essai automatique'
-      : s === 'offline' ? 'Ce que vous saisissez ici n\'est pas envoyé à votre compte'
+      : s === 'offline' ? 'Compte injoignable : vos saisies ne sont pas encore envoyées'
       : (_sy_session ? _sy_session.user.email : '');
   }
   const banner = G('syncBanner');
@@ -519,7 +523,7 @@ function _sy_renderAuth() {
     h = `<h3>Mon compte</h3>
       <p class="auth-sub">${_sy_session ? escHtml(_sy_session.user.email) : ''}</p>
       <div class="popup-row"><span>Synchronisation</span><strong class="sync-state" data-status="${_sy_syncStatus}">${s}</strong></div>
-      ${v === 'offlineAccount' ? '<p class="auth-warn">Votre compte n\'a pas pu être chargé. Ce que vous saisissez ici n\'est pas envoyé.</p>' : ''}
+      ${v === 'offlineAccount' ? '<p class="auth-warn">Votre compte n\'a pas pu être chargé. Vos saisies ne sont pas encore envoyées, et seront remplacées si le compte a été modifié ailleurs entre-temps.</p>' : ''}
       <div class="auth-choices">
         <button class="prof-btn prof-btn-outline auth-main" onclick="exportData()">Exporter mes données (JSON)</button>
         <button class="prof-btn auth-main" onclick="logoutAccount()">Se déconnecter</button>
