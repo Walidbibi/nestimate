@@ -38,9 +38,16 @@
         </button>
         <div class="profile-dropdown" id="profileDropdown"></div>
       </div>
+      <button class="account-btn" id="accountBtn" data-status="anon" onclick="openAccount()">
+        <span class="account-dot"></span><span id="accountBtnLabel">Se connecter</span>
+      </button>
       <button class="theme-btn" id="themeBtn">&#9680;</button>
     </div>
   </header>
+  <div id="syncBanner" class="sync-banner" style="display:none">
+    ⚠ Votre compte n'a pas pu être chargé : ce que vous saisissez ici n'est pas envoyé. Nouvel essai au retour sur l'onglet.
+  </div>
+  <div id="syncFlash" class="sync-flash" style="display:none" role="status"></div>
 
   <!-- ═══════════ PAGE D'ACCUEIL ═══════════ -->
   <div id="page-home" class="home-page active">
@@ -1163,6 +1170,13 @@
   </div>
 </div>
 
+<div class="popup-overlay" id="authModal" onclick="if(event.target===this)closeAuthModal()">
+  <div class="popup-box auth-box">
+    <button class="popup-close" onclick="closeAuthModal()" aria-label="Fermer">&#10005;</button>
+    <div id="authBody"></div>
+  </div>
+</div>
+
 <div class="popup-overlay" id="profModal" style="display:none" onclick="if(event.target===this)closeProfModal()">
   <div class="popup-box" style="max-width:360px">
     <button class="popup-close" onclick="closeProfModal()">&#10005;</button>
@@ -1361,6 +1375,8 @@
 <script src="js/main.js"></script>
 <script src="js/credits.js"></script>
 <script src="js/biens.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
+<script src="js/sync.js"></script>
 <script>
   if ('serviceWorker' in navigator) {
     if (location.hostname === 'localhost') {

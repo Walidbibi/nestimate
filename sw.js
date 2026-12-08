@@ -1,4 +1,4 @@
-const CACHE = 'nestimate-v4';
+const CACHE = 'nestimate-v5';
 const ASSETS = [
   './index.html',
   './css/styles.css',
@@ -7,6 +7,9 @@ const ASSETS = [
   './js/amort.js',
   './js/ui.js',
   './js/main.js',
+  './js/credits.js',
+  './js/biens.js',
+  './js/sync.js',
   './manifest.json',
   './icons/icon.svg'
 ];

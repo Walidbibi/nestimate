@@ -42,6 +42,7 @@ function _captureCurrentData() {
 
 function _saveProfiles() {
   try { localStorage.setItem(LS_PROFILES, JSON.stringify(_profiles)); } catch (e) {}
+  if (typeof syncNotify === 'function') syncNotify();
 }
 
 // ── localStorage ──────────────────────────────────────────────

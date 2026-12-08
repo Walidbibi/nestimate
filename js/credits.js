@@ -5,6 +5,7 @@ let _credits = [];
 
 function saveCredits() {
   try { localStorage.setItem(LS_CREDITS, JSON.stringify(_credits)); } catch(e) {}
+  if (typeof syncNotify === 'function') syncNotify();
 }
 
 function loadCredits() {

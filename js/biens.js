@@ -5,6 +5,7 @@ let _biens = [];
 
 function saveBiens() {
   try { localStorage.setItem(LS_BIENS, JSON.stringify(_biens)); } catch(e) {}
+  if (typeof syncNotify === 'function') syncNotify();
 }
 
 function loadBiens() {
