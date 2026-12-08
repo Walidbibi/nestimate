@@ -137,5 +137,5 @@ Le porteur les traite en parallèle. Ils **ne bloquent pas** le MVP V2. Ils sont
 | 8 | Revente à perte non signalée dans le badge | Should, traité par le porteur | Aucun |
 | 9 | Double comptage des loyers | Could, traité par le porteur | Les données importées (V2-04) peuvent contenir ce doublon : aucune correction automatique à l'import |
 | 10 | Crédits globaux, non rattachés au profil | **Décidé pour le MVP** : profil = scénario du même foyer, crédits et biens communs au compte | Avec un compte par personne, le cas « foyers différents dans la même app » devient marginal |
-| 11 | Revente non persistée | Should, traité par le porteur | Si la revente est persistée dans le profil, elle sera synchronisée automatiquement (blob). À livrer **avant** V2-03 pour éviter un 2e changement de format |
+| 11 | Revente non persistée | ✅ Résolu (08/12/2026) : `saleOpen` + `saleBienId` dans le profil | Si la revente est persistée dans le profil, elle sera synchronisée automatiquement (blob). À livrer **avant** V2-03 pour éviter un 2e changement de format |
 | 12 | Changements de comportement (`currentCredits` ignoré, `rentPct = 90` conservé) | Info, rien à faire | Import tel quel (V2-04), sans migration silencieuse des valeurs |

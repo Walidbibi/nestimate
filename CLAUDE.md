@@ -65,9 +65,11 @@ Lancer : `python3 -m http.server 3000` depuis la racine.
 - `_credits` (clé `nestimate_credits`) est partagé par tous les profils, alors que les champs du profil sont par profil
 - OK si les profils = scénarios d'un même foyer ; faux si profils = foyers différents
 
-**11. Revente non persistée** *(à faire)*
-- `_saleOpen` / `saleBienId` ne sont pas sauvegardés : après reload, le bien revendu, son crédit et son loyer reviennent dans le calcul
-- Cohérent avec l'apport (qui revient aussi au champ manuel), mais fragile
+**11. ~~Revente non persistée~~** ✅ résolu
+- `saleOpen` / `saleBienId` sont enregistrés dans le profil (`_captureCurrentData`) et restaurés par `applyProfile` → `_setSaleState()` (main.js). Source de vérité : `_saleOpen` / `_saleBienId`, plus le `<select>`
+- Par profil (chaque scénario a sa revente), hors montages. Anciens profils sans ces champs → bloc fermé, comme avant
+- Bien revendu supprimé → désélectionné + message `#saleMissingWarning` ; plus aucun bien → bloc fermé
+- `refreshSaleBlock()` ne décide rien tant que `_biens` n'est pas chargé (biens.js chargé après main.js)
 
 **12. Changement de comportement pour les anciennes données** *(info)*
 - Dès qu'un crédit existe dans "Mes Crédits", le champ manuel `currentCredits` est ignoré (source unique)

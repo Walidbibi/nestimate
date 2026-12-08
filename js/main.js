@@ -30,11 +30,12 @@ function applyProfile(data) {
     const m = data._montages;
     if (m.current && m.list && m.list[m.current]) applyMontage(m.list[m.current]);
   }
+  _setSaleState(data && (data.saleOpen === true || data.saleOpen === 'true'), data && data.saleBienId);
   return !!(data && Object.keys(data).length > 0);
 }
 
 function _captureCurrentData() {
-  const data = { hasCo, useBroker: G('useBroker').checked };
+  const data = { hasCo, useBroker: G('useBroker').checked, saleOpen: _saleOpen, saleBienId: _saleBienId };
   PFIELDS.forEach(id => { const el = G(id); if (el) data[id] = el.value; });
   return data;
 }
@@ -145,6 +146,7 @@ function _createProfile(name, clone) {
     setCo(false);
     const brokerEl = G('useBroker');
     if (brokerEl) { brokerEl.checked = false; updateBroker(); }
+    _setSaleState(false, '');
   }
   _saveProfiles();
   renderProfileUI();
@@ -189,6 +191,7 @@ function confirmDeleteProfile() {
     PFIELDS.forEach(id => { const el = G(id); if (el) el.value = DEFAULT_VALUES[id] !== undefined ? DEFAULT_VALUES[id] : ''; });
     setCo(false);
     const br = G('useBroker'); if (br) { br.checked = false; updateBroker(); }
+    _setSaleState(false, '');
   } else {
     _profiles.current = remaining[remaining.length - 1];
     applyProfile(_profiles.list[_profiles.current]);
@@ -206,6 +209,7 @@ function deleteProfile(name) {
     PFIELDS.forEach(id => { const el = G(id); if (el) el.value = ''; });
     setCo(false);
     const br = G('useBroker'); if (br) { br.checked = false; updateBroker(); }
+    _setSaleState(false, '');
     refresh();
   } else if (wasActive) {
     _profiles.current = Object.keys(_profiles.list)[0];
@@ -691,54 +695,85 @@ document.addEventListener('click', e => {
 
 // ── Simulation de revente ──────────────────────────────────────
 
-let _saleOpen = false;
+// Persisté dans le profil (saleOpen, saleBienId) : la revente survit au rechargement
+// et sera synchronisée avec le reste du profil en V2.
+// `var` : applyProfile() peut être appelé avant l'exécution de ces lignes (chargement initial).
+var _saleOpen = false;
+var _saleBienId = '';
+var _saleMissingName = '';   // bien sélectionné puis supprimé → message dans le bloc
+
+function _setSaleState(open, bienId) {
+  _saleOpen = !!open;
+  _saleBienId = bienId ? String(bienId) : '';
+  _saleMissingName = '';
+  _applySaleUI();
+}
+
+function _applySaleUI() {
+  const body = G('saleBlockBody');
+  const arrow = G('saleToggleArrow');
+  if (body) body.style.display = _saleOpen ? 'block' : 'none';
+  if (arrow) arrow.classList.toggle('open', _saleOpen);
+  if (_saleOpen) _populateSaleBienSelect();
+}
 
 function refreshSaleBlock() {
   const block = G('saleBlock');
   if (!block) return;
-  const hasBiens = typeof _biens !== 'undefined' && _biens.length > 0;
+  // Biens pas encore chargés (biens.js est chargé après main.js) : ne rien décider
+  if (typeof _biens === 'undefined') return;
+  const hasBiens = _biens.length > 0;
   block.style.display = hasBiens ? '' : 'none';
   if (!hasBiens && _saleOpen) {
     _saleOpen = false;
-    const body = G('saleBlockBody');
-    if (body) body.style.display = 'none';
-    const arrow = G('saleToggleArrow');
-    if (arrow) arrow.classList.remove('open');
+    _saleBienId = '';
+    _applySaleUI();
+  }
+  // Bien sélectionné qui n'existe plus → on désélectionne et on prévient
+  if (_saleBienId && !_biens.some(b => b.id === _saleBienId)) {
+    _saleMissingName = 'Le bien choisi pour la revente a été supprimé : sélectionnez-en un autre.';
+    _saleBienId = '';
+    _populateSaleBienSelect();
+  }
+  // Liste remplie avant le chargement des biens (applyProfile au démarrage) → la remettre à jour
+  const sel = G('saleBienId');
+  if (_saleOpen && sel && (sel.options.length !== _biens.length + 1 || sel.value !== _saleBienId)) _populateSaleBienSelect();
+  const missing = G('saleMissingWarning');
+  if (missing) {
+    missing.style.display = _saleOpen && _saleMissingName ? '' : 'none';
+    missing.textContent = '⚠ ' + _saleMissingName;
   }
   if (_saleOpen) _refreshSaleData();
 }
 
 function toggleSaleBlock() {
   _saleOpen = !_saleOpen;
-  const body = G('saleBlockBody');
-  const arrow = G('saleToggleArrow');
-  if (body) body.style.display = _saleOpen ? 'block' : 'none';
-  if (arrow) arrow.classList.toggle('open', _saleOpen);
-  if (_saleOpen) _populateSaleBienSelect();
+  _applySaleUI();
   refresh();
 }
 
 function _populateSaleBienSelect() {
   const sel = G('saleBienId');
   if (!sel) return;
-  const current = sel.value;
   sel.innerHTML = '<option value="">— Sélectionner un bien —</option>';
-  (_biens || []).forEach(b => {
+  (typeof _biens !== 'undefined' ? _biens : []).forEach(b => {
     const opt = document.createElement('option');
     opt.value = b.id;
     opt.textContent = b.name || 'Bien sans nom';
-    if (b.id === current) opt.selected = true;
+    if (b.id === _saleBienId) opt.selected = true;
     sel.appendChild(opt);
   });
 }
 
 function onSaleBienChange() {
+  const sel = G('saleBienId');
+  _saleBienId = sel ? sel.value : '';
+  _saleMissingName = '';
   refresh();
 }
 
 function _refreshSaleData() {
-  const sel = G('saleBienId');
-  const bienId = sel ? sel.value : '';
+  const bienId = _saleBienId;
   const dataGrid = G('saleDataGrid');
   const saleResult = G('saleResult');
 
@@ -800,10 +835,8 @@ function _refreshSaleData() {
 
 // Bien sélectionné pour la revente (null si bloc fermé ou rien de sélectionné)
 function _activeSaleBien() {
-  if (!_saleOpen) return null;
-  const sel = G('saleBienId');
-  if (!sel || !sel.value) return null;
-  return (_biens || []).find(b => b.id === sel.value) || null;
+  if (!_saleOpen || !_saleBienId || typeof _biens === 'undefined') return null;
+  return _biens.find(b => b.id === _saleBienId) || null;
 }
 
 // Crédit soldé par la revente → à exclure du taux d'endettement
