@@ -94,7 +94,7 @@ function _renderBienCreditSelector(selectedCreditId) {
     ? _credits.filter(c => c.type === 'immo')
     : [];
 
-  let html = '<option value="">— Aucun prêt associé —</option>';
+  let html = '<option value="">— Aucun prêt en cours (payé comptant ou remboursé) —</option>';
   html += immoCreds.map(c => {
     const m = computeCredit(c);
     const label = `${escHtml(c.name)} · ${euro(m.crd)} restant`;

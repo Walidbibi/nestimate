@@ -336,7 +336,9 @@ Bloc collapsible **"🏠 J'ai un bien à revendre"** sur la page 2 (Financement)
 **Champs (lecture seule sauf frais agence) :**
 - **Prix de vente estimé** ← valeur actuelle estimée du bien sélectionné — lecture seule
 - **Capital restant dû** ← capital restant du crédit lié au bien — lecture seule
-  - Si aucun crédit lié : capital = 0 + warning ⚠ "Aucun crédit lié à ce bien — vérifiez que vous n'en avez pas oublié un"
+  - Aucun prêt associé (payé comptant ou remboursé) : capital = 0 + info neutre `#saleCreditInfo` invitant à associer un prêt s'il en reste un
+  - Prêt associé et remboursé : capital = 0 + « ✓ Prêt remboursé »
+  - Prêt associé puis supprimé : capital = 0 + warning `#saleCreditWarning` (anomalie). Avant, ce warning s'affichait à contre-sens
 - **Frais d'agence revente (%)** — défaut 4%, éditable, appliqué sur le prix de vente
 - **Apport personnel** — le champ `apport` existant, conservé et additionné
 

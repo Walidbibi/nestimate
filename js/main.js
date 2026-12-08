@@ -794,19 +794,24 @@ function _refreshSaleData() {
   if (salePriceEl) salePriceEl.textContent = euro(salePrice);
 
   // Capital restant dû
-  let crd = 0;
-  const creditWarn = G('saleCreditWarning');
+  // 3 cas : prêt associé (CRD, 0 s'il est remboursé) / aucun prêt (payé comptant ou remboursé,
+  // info neutre) / prêt associé puis supprimé (anomalie → warning)
+  let crd = 0, info = '', missing = false;
   if (bien.creditId) {
     const credit = (typeof _credits !== 'undefined' ? _credits : []).find(c => c.id === bien.creditId);
     if (credit) {
       crd = computeCredit(credit).crd || 0;
-      if (creditWarn) creditWarn.style.display = 'none';
+      if (crd <= 0) info = '✓ Prêt « ' + credit.name + ' » remboursé : rien à solder.';
     } else {
-      if (creditWarn) creditWarn.style.display = '';
+      missing = true;
     }
   } else {
-    if (creditWarn) creditWarn.style.display = 'none';
+    info = 'Aucun prêt associé (bien payé comptant ou prêt remboursé) : rien à solder. Si un prêt court encore sur ce bien, associez-le dans « Mes biens ».';
   }
+  const creditWarn = G('saleCreditWarning');
+  if (creditWarn) creditWarn.style.display = missing ? '' : 'none';
+  const creditInfo = G('saleCreditInfo');
+  if (creditInfo) { creditInfo.style.display = info ? '' : 'none'; creditInfo.textContent = info; }
   const crdEl = G('saleCrdDisplay');
   if (crdEl) crdEl.textContent = crd > 0 ? euro(crd) : '0 €';
 
