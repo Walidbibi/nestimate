@@ -16,75 +16,29 @@ function loadBiens() {
 
 // ── Calcul IRA et apport résiduel ─────────────────────────────
 
-// Capital restant dû d'une ligne à un k donné (sans lire la date DOM)
-function _crdAtK(ligne, k) {
-  const P = parseFloat(ligne.amount) || 0;
-  const r = (parseFloat(ligne.rate) || 0) / 100 / 12;
-  const n = parseInt(ligne.duration) || 0;
-  const paliers = (ligne.paliers || []).filter(p => parseInt(p.duration) > 0);
-  const lk = Math.min(Math.max(k, 0), n);
-
-  if (paliers.length > 0) {
-    let bal = P, done = 0;
-    for (const palier of paliers) {
-      const np = parseInt(palier.duration) || 0;
-      const mp = parseFloat(palier.mensualite) || 0;
-      const months = Math.min(lk - done, np);
-      if (months > 0) {
-        bal = r > 0
-          ? Math.max(bal * Math.pow(1+r, months) - mp * (Math.pow(1+r, months)-1)/r, 0)
-          : Math.max(bal - mp * months, 0);
-        done += months;
-      }
-      if (done >= lk) break;
-    }
-    return Math.max(bal, 0);
-  }
-  const lm = r > 0 ? P * r / (1 - Math.pow(1+r, -n)) : (n > 0 ? P / n : 0);
-  const crd = r > 0
-    ? P * Math.pow(1+r, lk) - lm * (Math.pow(1+r, lk)-1)/r
-    : Math.max(P - lm * lk, 0);
-  return Math.max(crd, 0);
-}
-
 function _iraAtCrd(crd, annualRatePct) {
   if (annualRatePct <= 0 || crd <= 0) return 0;
   const r = annualRatePct / 100; // convertir % en décimal
   return Math.min(crd * r / 12 * 6, crd * 0.03);
 }
 
-// Génère les lignes du tableau (une par année)
+// Génère les lignes du tableau (une par année), depuis le CRD de chaque ligne
 function computeProjectionTable(bien, credit) {
   if (!bien.currentValue) return null;
+  const now = _nowIdx();
   const m = computeCredit(credit);
-
-  // k actuel de chaque ligne (depuis sa propre date ou la date globale du crédit)
-  const ligneKs = (credit.lignes || []).map(l => _kFromDate(l.startDate, m.k));
-
-  // Si aucune date n'est renseignée → projection impossible depuis aujourd'hui
-  const noDates = ligneKs.every(k => k === 0) && m.k === 0;
-  if (noDates) return { noDates: true };
-
-  const maxRemaining = (credit.lignes || []).reduce((max, l, i) => {
-    const n = parseInt(l.duration) || 0;
-    return Math.max(max, n - ligneKs[i]);
-  }, 0);
+  const maxYears = Math.min(Math.ceil(m.n / 12), 30);
 
   const rows = [];
-  const now = new Date();
-  const maxYears = Math.min(Math.ceil(maxRemaining / 12), 30);
-
   for (let yr = 0; yr <= maxYears; yr++) {
-    const monthsAhead = yr * 12;
-    const targetDate = new Date(now.getFullYear(), now.getMonth() + monthsAhead, 1);
+    const at = now + yr * 12;
     const label = yr === 0
       ? "Aujourd'hui"
-      : targetDate.toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' });
+      : new Date(Math.floor(at / 12), at % 12, 1).toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' });
 
     let totalCrd = 0, totalIRA = 0;
-    (credit.lignes || []).forEach((ligne, i) => {
-      const kTarget = ligneKs[i] + monthsAhead;
-      const crd = _crdAtK(ligne, kTarget);
+    (credit.lignes || []).forEach(ligne => {
+      const crd = computeLigne(ligne, at).crd;
       totalCrd += crd;
       totalIRA += _iraAtCrd(crd, parseFloat(ligne.rate) || 0);
     });
@@ -211,17 +165,18 @@ function renderBienList() {
     let creditHtml = '';
     if (credit) {
       const m   = computeCredit(credit);
-      const pctBar = Math.round(m.pct * 100);
+      const pctBar = m.pct !== null ? Math.round(m.pct * 100) : null;
 
       creditHtml = `
         <div class="bien-credit-block">
           <div class="bien-credit-header">
             <span class="bien-credit-name">&#128200; ${escHtml(credit.name)}</span>
           </div>
+          ${pctBar !== null ? `
           <div class="credit-progress-wrap" style="margin:6px 0 3px;">
             <div class="credit-progress-bar" style="width:${pctBar}%"></div>
           </div>
-          <div class="credit-progress-label">${pctBar}% remboursé</div>
+          <div class="credit-progress-label">${pctBar}% du capital remboursé</div>` : ''}
           <div class="bien-credit-metrics">
             <div class="bien-credit-metric">
               <div class="cm-label">Mensualité</div>
@@ -232,16 +187,13 @@ function renderBienList() {
               <div class="cm-value">${euro(m.crd)}</div>
             </div>
             <div class="bien-credit-metric">
-              <div class="cm-label">Coût total crédit</div>
-              <div class="cm-value cm-warn">${euro(m.totalCost)}</div>
+              <div class="cm-label">Coût restant</div>
+              <div class="cm-value cm-warn">${euro(m.costRemaining)}</div>
             </div>
           </div>
           ${b.currentValue && credit ? (() => {
             const rows = computeProjectionTable(b, credit);
             if (!rows) return '';
-            if (rows.noDates) return `<div class="bien-no-credit" style="margin-top:10px;font-size:.8rem;">
-              &#9432; Renseignez la <strong>date de 1er paiement</strong> sur chaque ligne de pr&#234;t pour voir la projection de vente.
-            </div>`;
             const today = rows[0];
             return `
             <details class="fees-detail" style="margin-top:10px;">

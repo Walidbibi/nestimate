@@ -57,10 +57,7 @@ function creditsMonthly() {
   return _credits.reduce((sum, c) => {
     if (soldId && c.id === soldId) return sum;
     const m = computeCredit(c);
-    const ended = m.simple
-      ? (m.crd <= 0 || (c.simpleEndDate && m.n <= 0))
-      : m.lm <= 0;   // plus aucune ligne active
-    return ended ? sum : sum + m.totM;
+    return m.active ? sum + m.totM : sum;   // crédit soldé → plus de mensualité
   }, 0);
 }
 

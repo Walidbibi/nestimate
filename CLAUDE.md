@@ -38,6 +38,17 @@ Lancer : `python3 -m http.server 3000` depuis la racine.
 **14. ~~Carte « Mes biens » vide au chargement~~** ✅ résolu
 - `biens.js` est chargé après le premier `refresh()` de main.js → `initBiens()` relance `refresh()` (carte accueil, bloc revente)
 
+**16. ~~Deux modes de saisie (Simplifié / Avancé) incohérents~~** ✅ résolu
+- Un seul format, partant du relevé : par ligne de prêt `crd` (au mois `refDate`, après l'échéance), `rate`, `initialAmount` (facultatif, sert seulement à la barre de progression) et `paliers: [{ mensualite, endDate }]` (dates de fin croissantes, la dernière = dernière échéance)
+- Pourquoi pas le montant d'origine : avec un différé total, le CRD ne se déduit plus du capital initial. Différé total = palier à 0 €, différé partiel = palier égal aux intérêts
+- Plusieurs lignes possibles en immo (prêt principal + PTZ…). Taux obligatoire (0 pour un PTZ)
+- `computeLigne(l, atIdx)` / `computeCredit(c, atIdx)` (credits.js) simulent mois par mois depuis `refDate` ; `computeProjectionTable` (biens.js) s'appuie dessus → corrige la projection de revente, fausse (CRD à 0 €) pour les crédits en mode simplifié
+- Migration auto (`_migrateCredit`, `format: 2`) : l'ancien mode avancé est converti en CRD actuel + paliers datés (rien de perdu) ; convention « l'échéance du mois en cours est payée » → CRD inférieur d'environ une mensualité de capital par rapport à l'ancien calcul
+- Le formulaire rouvre le crédit ramené à aujourd'hui (CRD recalculé, paliers terminés retirés) ; chaque enregistrement fixe `refDate` au mois courant
+- Alerte sur la carte si les paliers ne soldent pas le prêt à la date de fin (`ligneCoherence`) — aussi affichée pour un prêt in fine, par construction
+- Carte : « Déjà remboursé » et « Coût total » supprimés (non calculables sans montant d'origine), remplacés par « Intérêts restants » et « Coût restant »
+- Import PDF : remplit CRD, mensualité, date de fin, montant initial ; borne de recherche du taux relevée de 3 % à 20 %
+
 ### Points ouverts (identifiés après les fixes #4 et #7)
 
 **8. Revente à perte = dossier probablement refusé, mais pas signalé** *(à faire)*
@@ -68,6 +79,8 @@ Lancer : `python3 -m http.server 3000` depuis la racine.
 - Pour un propriétaire, la valeur actuelle estimée (`b.currentValue`, fallback `price`) est plus parlante — même règle que le bloc revente
 
 ### UX manquante
+
+*(#5 et #6 concernaient les modes Simplifié/Avancé, supprimés par le #16)*
 
 **5. ~~Métriques incohérentes en mode simplifié~~** ✅ résolu
 - Barre de progression masquée en mode simple

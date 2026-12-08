@@ -10,176 +10,228 @@ function saveCredits() {
 function loadCredits() {
   try {
     const raw = localStorage.getItem(LS_CREDITS);
-    if (raw) _credits = JSON.parse(raw).map(_migrateLegacyCredit);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const needsSave = parsed.some(c => c.format !== 2);
+    _credits = parsed.map(_migrateCredit);
+    if (needsSave) saveCredits();
   } catch(e) { _credits = []; }
 }
 
-// Migration format legacy (amount/rate/duration à la racine → lignes[])
-function _migrateLegacyCredit(c) {
-  if (!c.lignes && c.amount !== undefined) {
-    c.lignes = [{
-      id: 'l_legacy',
-      name: 'Prêt principal',
-      amount:   parseFloat(c.amount)   || 0,
-      rate:     parseFloat(c.rate)     || 0,
-      duration: parseInt(c.duration)   || 240,
-    }];
-    delete c.amount; delete c.rate; delete c.duration;
+// ── Mois : 'YYYY-MM' ↔ index entier (année × 12 + mois) ─────────
+
+function _ymIdx(ym) {
+  if (!ym) return null;
+  const [y, m] = String(ym).split('-').map(Number);
+  return (y && m) ? y * 12 + (m - 1) : null;
+}
+function _idxYm(i)  { return Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'); }
+function _idxFr(i)  { return String(i % 12 + 1).padStart(2, '0') + '/' + Math.floor(i / 12); }
+function _nowIdx()  { const d = new Date(); return d.getFullYear() * 12 + d.getMonth(); }
+
+// ── Modèle (format 2) ──────────────────────────────────────────
+//
+// Un crédit = une ou plusieurs lignes de prêt. Chaque ligne part de ce que
+// l'emprunteur lit sur son relevé, jamais du montant d'origine :
+//   crd            capital restant dû au mois `refDate`, après l'échéance de ce mois
+//   rate           taux nominal annuel (%)
+//   refDate        'YYYY-MM' — mois de saisie du CRD
+//   initialAmount  montant emprunté à l'origine (facultatif, affichage seul)
+//   paliers        [{ mensualite, endDate: 'YYYY-MM' }] — dates de fin croissantes.
+//                  La dernière endDate = date de dernière échéance.
+//                  Différé total = palier à 0 € (le CRD grossit des intérêts),
+//                  différé partiel = palier égal aux intérêts (CRD stable).
+// Pourquoi : avec un différé total, le CRD ne se déduit plus du montant
+// initial ; le CRD saisi, lui, est toujours juste.
+
+function _palierEnd(p) { return _ymIdx(p.endDate); }
+
+function _ligneLastIdx(l) {
+  return (l.paliers || []).reduce((mx, p) => Math.max(mx, _palierEnd(p) ?? -Infinity), -Infinity);
+}
+
+// Palier qui s'applique à l'échéance du mois `mIdx`
+function _palierFor(l, mIdx) {
+  for (const p of (l.paliers || [])) {
+    const e = _palierEnd(p);
+    if (e !== null && e >= mIdx) return p;
   }
-  if (!c.lignes) c.lignes = [];
-  if (!c.mode) c.mode = 'avance';
-  return c;
+  return null;
 }
 
-// ── Calcul d'une ligne ─────────────────────────────────────────
-
-function _kFromDate(startDate, globalK) {
-  if (!startDate) return globalK;
-  const start = new Date(startDate);
-  const now   = new Date();
-  let k = (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth());
-  if (now.getDate() < start.getDate()) k -= 1;
-  return Math.max(0, k);
+// Simule la ligne de refDate jusqu'à `toIdx` inclus (sans forcer le solde final)
+function _simulateLigne(l, toIdx) {
+  const r    = (parseFloat(l.rate) || 0) / 100 / 12;
+  const ref  = _ymIdx(l.refDate) ?? _nowIdx();
+  const last = _ligneLastIdx(l);
+  let bal = parseFloat(l.crd) || 0, interest = 0, payoffIdx = null;
+  for (let m = ref + 1; m <= Math.min(toIdx, last); m++) {
+    const p = _palierFor(l, m);
+    const i = bal * r;
+    interest += i;
+    bal = bal + i - (parseFloat(p.mensualite) || 0);
+    if (bal <= 0.005) { bal = 0; payoffIdx = m; break; }
+  }
+  return { bal, interest, payoffIdx };
 }
 
-function _computeLigne(ligne, globalK) {
-  const P = parseFloat(ligne.amount) || 0;
-  const r = (parseFloat(ligne.rate) || 0) / 100 / 12;
-  const k = _kFromDate(ligne.startDate, globalK);
+// État d'une ligne au mois `atIdx` (défaut : ce mois-ci, échéance du mois payée)
+function computeLigne(l, atIdx) {
+  const at   = atIdx ?? _nowIdx();
+  const ref  = _ymIdx(l.refDate) ?? _nowIdx();
+  const last = _ligneLastIdx(l);
+  const r    = (parseFloat(l.rate) || 0) / 100 / 12;
 
-  const paliers = (ligne.paliers || []).filter(p => parseInt(p.duration) > 0);
+  // Après la dernière échéance : soldé (prêt in fine : capital remboursé à la fin)
+  const crd = at >= last ? 0 : (at <= ref ? (parseFloat(l.crd) || 0) : _simulateLigne(l, at).bal);
+  const n   = Math.max(0, last - Math.max(at, ref));
+  const active = n > 0 && crd > 0.5;
+  const next   = active ? _palierFor(l, Math.max(at, ref) + 1) : null;
+  const lm     = next ? (parseFloat(next.mensualite) || 0) : 0;
 
-  // ── Avec paliers : simulation mois par mois ──────────────────
-  if (paliers.length > 0) {
-    const n  = paliers.reduce((s, p) => s + (parseInt(p.duration) || 0), 0);
-    const lk = Math.min(k, n);
-    let bal = P, paid = 0, done = 0, currentLm = 0;
-
-    for (const palier of paliers) {
-      const np = parseInt(palier.duration) || 0;
-      const mp = parseFloat(palier.mensualite) || 0;
-      currentLm = mp;
-      const months = Math.min(lk - done, np);
-      if (months > 0) {
-        bal = r > 0
-          ? Math.max(bal * Math.pow(1+r, months) - mp * (Math.pow(1+r, months) - 1) / r, 0)
-          : Math.max(bal - mp * months, 0);
-        paid += mp * months;
-        done += months;
-      }
-      if (done >= lk) break;
+  // Intérêts restants à partir de `at`
+  let interestRemaining = 0;
+  if (active) {
+    let bal = crd;
+    for (let m = Math.max(at, ref) + 1; m <= last; m++) {
+      const p = _palierFor(l, m);
+      const i = bal * r;
+      interestRemaining += i;
+      bal = bal + i - (parseFloat(p.mensualite) || 0);
+      if (bal <= 0.005) break;
     }
-
-    const totalPayments  = paliers.reduce((s, p) => s + (parseInt(p.duration)||0) * (parseFloat(p.mensualite)||0), 0);
-    const paidCapital    = P - bal;
-    const paidInterest   = Math.max(paid - paidCapital, 0);
-
-    return { lm: currentLm, crd: bal, paidCapital, paidInterest, paidTotal: paid,
-             totalCostLigne: Math.max(totalPayments - P, 0), active: lk < n, n, lk };
   }
 
-  // ── Sans paliers : calcul standard ──────────────────────────
-  const n  = parseInt(ligne.duration) || 0;
-  const lk = Math.min(k, n);
-  const lm = r > 0 ? P * r / (1 - Math.pow(1+r, -n)) : (n > 0 ? P / n : 0);
-  let crd  = r > 0
-    ? P * Math.pow(1+r, lk) - lm * (Math.pow(1+r, lk) - 1) / r
-    : Math.max(P - lm * lk, 0);
-  crd = Math.max(crd, 0);
-  const paidCapital  = P - crd;
-  const paidInterest = Math.max(lk * lm - paidCapital, 0);
+  // Prochain changement de mensualité (palier suivant)
+  let nextChange = null;
+  if (active && next) {
+    const after = _palierFor(l, _palierEnd(next) + 1);
+    if (after) nextChange = { fromIdx: _palierEnd(next) + 1, mensualite: parseFloat(after.mensualite) || 0 };
+  }
 
-  return { lm, crd, paidCapital, paidInterest, paidTotal: lk * lm,
-           totalCostLigne: Math.max(n * lm - P, 0), active: lk < n, n, lk };
+  return { crd, lm, n, active, interestRemaining, nextChange, lastIdx: last };
 }
 
-// ── Calcul mode simplifié ──────────────────────────────────────
-
-function _computeSimpleCredit(c) {
-  const lm      = parseFloat(c.simpleLm)          || 0;
-  const insM    = parseFloat(c.insuranceMonthly)   || 0;
-  const crdRef  = parseFloat(c.simpleCrd)          || 0;
-  const r       = (parseFloat(c.simpleRate) || 0) / 100 / 12;
-  const now     = new Date();
-
-  // Mois écoulés depuis la date de référence (quand l'utilisateur a saisi le CRD)
-  let k = 0;
-  if (c.simpleRefDate) {
-    const [ry, rm] = c.simpleRefDate.split('-').map(Number);
-    k = Math.max(0, (now.getFullYear() - ry) * 12 + (now.getMonth() + 1 - rm));
-  }
-
-  // CRD actuel = recalculé depuis le CRD de référence
-  let crd = crdRef;
-  if (k > 0) {
-    crd = r > 0
-      ? Math.max(crdRef * Math.pow(1 + r, k) - lm * (Math.pow(1 + r, k) - 1) / r, 0)
-      : Math.max(crdRef - lm * k, 0);
-  }
-
-  // Mois restants jusqu'à la date de fin
-  let n = 0;
-  if (c.simpleEndDate) {
-    const [ey, em] = c.simpleEndDate.split('-').map(Number);
-    n = Math.max(0, (ey - now.getFullYear()) * 12 + (em - (now.getMonth() + 1)));
-  }
-
-  const interestRemaining = Math.max(lm * n - crd, 0);
-
-  return {
-    lm, totM: lm + insM, crd,
-    paidCapital: 0, paidInterest: 0, paidTotal: 0,
-    totalCost: interestRemaining + insM * n,
-    totalAmount: crdRef,
-    interestRemaining,
-    pct: 0, k, n,
-    simple: true,
-  };
+// Cohérence de la saisie : les paliers soldent-ils le prêt à la date de fin ?
+// Écart → saisie à vérifier (ou prêt in fine, dont le capital part à la fin).
+function ligneCoherence(l) {
+  const last = _ligneLastIdx(l);
+  if (!isFinite(last)) return null;
+  const sim = _simulateLigne(l, last);
+  const crdRef = parseFloat(l.crd) || 0;
+  const tol = Math.max(100, crdRef * 0.01);
+  if (sim.bal > tol) return { kind: 'reste', amount: sim.bal };
+  if (sim.payoffIdx !== null && sim.payoffIdx < last - 1)
+    return { kind: 'tot', idx: sim.payoffIdx };
+  return null;
 }
 
 // ── Calcul consolidé d'un crédit ──────────────────────────────
 
-function computeCredit(c) {
-  if (c.mode === 'simple') return _computeSimpleCredit(c);
+function computeCredit(c, atIdx) {
   const insM   = parseFloat(c.insuranceMonthly) || 0;
   const lignes = c.lignes || [];
+  const ls     = lignes.map(l => computeLigne(l, atIdx));
 
-  // Mensualités écoulées depuis la date de départ
-  let k = 0;
-  if (c.startDate) {
-    const [sy, sm] = c.startDate.split('-').map(Number);
-    const now = new Date();
-    k = Math.max(0, (now.getFullYear() - sy) * 12 + (now.getMonth() + 1 - sm));
-  }
+  const lm     = ls.reduce((s, l) => s + l.lm, 0);
+  const crd    = ls.reduce((s, l) => s + l.crd, 0);
+  const n      = ls.reduce((mx, l) => Math.max(mx, l.n), 0);
+  const active = ls.some(l => l.active);
+  const interestRemaining = ls.reduce((s, l) => s + l.interestRemaining, 0);
+  const lastIdx = ls.reduce((mx, l) => Math.max(mx, l.lastIdx), -Infinity);
 
-  let totalLm = 0, totalCrd = 0, totalPaidCapital = 0;
-  let totalPaidInterest = 0, totalPaidLignes = 0, totalCost = 0;
-  let maxDuration = 0;
-
-  for (const ligne of lignes) {
-    const l = _computeLigne(ligne, k);
-    if (l.active) totalLm += l.lm;   // on ne compte que les lignes encore actives
-    totalCrd          += l.crd;
-    totalPaidCapital  += l.paidCapital;
-    totalPaidInterest += l.paidInterest;
-    totalPaidLignes   += l.paidTotal;
-    totalCost         += l.totalCostLigne;
-    maxDuration        = Math.max(maxDuration, l.n);
-  }
-
-  // Assurance (sur toute la durée max)
-  totalCost += maxDuration * insM;
-
-  const totM       = totalLm + insM;
-  const paidTotal  = totalPaidLignes + k * insM;
-  const totalAmount= lignes.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
-  const pct        = maxDuration > 0 ? Math.min(k / maxDuration, 1) : 0;
+  // Progression : seulement si le montant d'origine est connu pour chaque ligne
+  const known = lignes.length > 0 && lignes.every(l => parseFloat(l.initialAmount) > 0);
+  const totalAmount = known ? lignes.reduce((s, l) => s + parseFloat(l.initialAmount), 0) : null;
+  const pct = known ? Math.min(Math.max(1 - crd / totalAmount, 0), 1) : null;
 
   return {
-    lm: totalLm, totM, crd: totalCrd,
-    paidCapital: totalPaidCapital, paidInterest: totalPaidInterest,
-    paidTotal, totalCost, totalAmount,
-    pct, k, n: maxDuration,
+    lm, totM: active ? lm + insM : 0, crd, n, active,
+    interestRemaining,
+    costRemaining: interestRemaining + insM * n,   // intérêts + assurance restants
+    totalAmount, pct,
+    paidCapital: known ? Math.max(totalAmount - crd, 0) : null,
+    lastIdx, lignes: ls,
+  };
+}
+
+// ── Migration vers le format 2 ─────────────────────────────────
+
+function _migrateCredit(c) {
+  if (c.format === 2) return c;
+  const nowIdx = _nowIdx();
+
+  // Format très ancien : amount/rate/duration à la racine
+  if (!c.lignes && c.amount !== undefined) {
+    c.lignes = [{ id: 'l_legacy', name: 'Prêt principal',
+      amount: parseFloat(c.amount) || 0, rate: parseFloat(c.rate) || 0, duration: parseInt(c.duration) || 240 }];
+  }
+
+  let lignes;
+  if (c.mode === 'simple') {
+    lignes = [{
+      id: _newLigneId(), name: 'Prêt principal',
+      crd: parseFloat(c.simpleCrd) || 0,
+      rate: parseFloat(c.simpleRate) || 0,
+      refDate: c.simpleRefDate || _idxYm(nowIdx),
+      initialAmount: null,
+      paliers: [{ id: _newLigneId(), mensualite: parseFloat(c.simpleLm) || 0, endDate: c.simpleEndDate || '' }],
+    }];
+  } else {
+    // Ancien mode avancé : montant d'origine + date de 1er paiement (+ paliers en durée)
+    lignes = (c.lignes || []).map(l => _migrateAmountLigne(l, c.startDate, nowIdx));
+  }
+
+  const out = {
+    id: c.id, name: c.name, format: 2,
+    type: c.type, subtype: c.subtype ?? null,
+    insuranceMonthly: parseFloat(c.insuranceMonthly) || 0,
+    loyerPercu: parseFloat(c.loyerPercu) || 0,
+    lignes,
+  };
+  return out;
+}
+
+function _migrateAmountLigne(l, globalStart, nowIdx) {
+  const P = parseFloat(l.amount) || 0;
+  const r = (parseFloat(l.rate) || 0) / 100 / 12;
+  let old = (l.paliers || [])
+    .map(p => ({ duration: parseInt(p.duration) || 0, mensualite: parseFloat(p.mensualite) || 0 }))
+    .filter(p => p.duration > 0);
+  if (!old.length) {
+    const n  = parseInt(l.duration) || 0;
+    const lm = r > 0 ? P * r / (1 - Math.pow(1 + r, -n)) : (n > 0 ? P / n : 0);
+    old = [{ duration: n, mensualite: Math.round(lm * 100) / 100 }];
+  }
+  const n = old.reduce((s, p) => s + p.duration, 0);
+
+  // 1re échéance : date de la ligne, sinon date du crédit, sinon le mois prochain
+  // (l'ancien calcul considérait alors le prêt comme non commencé)
+  const startIdx = l.startDate ? _ymIdx(l.startDate.slice(0, 7))
+    : (globalStart ? _ymIdx(globalStart) : nowIdx + 1);
+  const k = Math.min(Math.max(nowIdx - startIdx + 1, 0), n);   // échéances payées
+
+  let bal = P, paid = 0;
+  for (const p of old) {
+    const months = Math.min(k - paid, p.duration);
+    for (let i = 0; i < months; i++) bal = Math.max(bal * (1 + r) - p.mensualite, 0);
+    paid += months;
+    if (paid >= k) break;
+  }
+
+  let cum = 0;
+  const paliers = old.map(p => {
+    cum += p.duration;
+    return { id: _newLigneId(), mensualite: p.mensualite, endDate: _idxYm(startIdx + cum - 1) };
+  });
+
+  return {
+    id: l.id || _newLigneId(), name: l.name || 'Prêt principal',
+    crd: Math.round(bal * 100) / 100,
+    rate: parseFloat(l.rate) || 0,
+    refDate: _idxYm(startIdx + k - 1),
+    initialAmount: P || null,
+    paliers,
   };
 }
 
@@ -212,15 +264,20 @@ function confirmDeleteCreditAction() {
   if (typeof refreshHome === 'function') refreshHome();
 }
 
-// ── Formulaire crédit — lignes dynamiques ──────────────────────
+// ── Formulaire crédit — lignes et paliers ──────────────────────
 
 let _editingCreditId = null;
 let _creditLignes    = [];
 
 function _newLigneId() { return 'l_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6); }
 
+function _emptyLigne() {
+  return { id: _newLigneId(), name: '', crd: '', rate: '', initialAmount: '',
+           paliers: [{ id: _newLigneId(), mensualite: '', endDate: '' }] };
+}
+
 function addLigne() {
-  _creditLignes.push({ id: _newLigneId(), name: '', amount: '', rate: '', duration: '' });
+  _creditLignes.push(_emptyLigne());
   _renderLignes();
 }
 
@@ -238,22 +295,20 @@ function updateLigneField(id, field, value) {
 function addPalier(ligneId) {
   const l = _creditLignes.find(l => l.id === ligneId);
   if (!l) return;
-  if (!l.paliers) l.paliers = [];
-  l.paliers.push({ id: _newLigneId(), duration: '', mensualite: '' });
+  l.paliers.push({ id: _newLigneId(), mensualite: '', endDate: '' });
   _renderLignes();
 }
 
 function removePalier(ligneId, palierId) {
   const l = _creditLignes.find(l => l.id === ligneId);
-  if (!l || !l.paliers) return;
+  if (!l || l.paliers.length <= 1) return;
   l.paliers = l.paliers.filter(p => p.id !== palierId);
   _renderLignes();
 }
 
 function updatePalierField(ligneId, palierId, field, value) {
   const l = _creditLignes.find(l => l.id === ligneId);
-  if (!l || !l.paliers) return;
-  const p = l.paliers.find(p => p.id === palierId);
+  const p = l && l.paliers.find(p => p.id === palierId);
   if (p) p[field] = value;
 }
 
@@ -269,65 +324,62 @@ function _renderLignes() {
   };
   const subtype  = isImmo ? (G('cfSubtype').value || 'principale') : 'conso';
   const defaults = LABELS[subtype] || [];
+  const multi    = _creditLignes.length > 1;
 
   container.innerHTML = _creditLignes.map((l, i) => {
     const placeholder = defaults[i] || ('Ligne ' + (i + 1));
-    const canRemove   = _creditLignes.length > 1;
+    const several = l.paliers.length > 1;
     return `<div class="ligne-card">
-      <div class="ligne-head">
+      ${multi || isImmo ? `<div class="ligne-head">
         <span class="ligne-num">Ligne ${i + 1}</span>
-        ${canRemove ? `<button class="comp-remove-btn" onclick="removeLigne('${l.id}')" title="Supprimer">&#10005;</button>` : ''}
+        ${multi ? `<button class="comp-remove-btn" onclick="removeLigne('${l.id}')" title="Supprimer">&#10005;</button>` : ''}
       </div>
       <div class="field" style="margin-bottom:8px;">
         <label style="font-size:.82rem;">Nom</label>
         <input type="text" value="${escHtml(l.name || '')}" placeholder="${placeholder}"
           oninput="updateLigneField('${l.id}','name',this.value)" style="min-height:38px;">
-      </div>
+      </div>` : ''}
       <div class="comp-fields ligne-fields">
         <div class="field">
-          <label style="font-size:.82rem;">Montant (&#8364;)</label>
-          <input type="number" value="${l.amount || ''}" min="0" step="1000" inputmode="decimal" placeholder="180 000"
-            oninput="updateLigneField('${l.id}','amount',this.value)">
+          <label style="font-size:.82rem;">Capital restant d&#251; aujourd'hui (&#8364;)</label>
+          <input type="number" value="${l.crd ?? ''}" min="0" step="100" inputmode="decimal" placeholder="211 000"
+            oninput="updateLigneField('${l.id}','crd',this.value)">
         </div>
         <div class="field">
-          <label style="font-size:.82rem;">Taux (%)</label>
-          <input type="number" value="${l.rate || ''}" min="0" step="0.01" inputmode="decimal" placeholder="3.15"
+          <label style="font-size:.82rem;">Taux nominal (%)</label>
+          <input type="number" value="${l.rate ?? ''}" min="0" step="0.01" inputmode="decimal" placeholder="1.30"
             oninput="updateLigneField('${l.id}','rate',this.value)">
         </div>
-        <div class="field">
-          <label style="font-size:.82rem;">Dur&#233;e (mois)</label>
-          <input type="number" value="${l.duration || ''}" min="1" step="1" inputmode="decimal" placeholder="240"
-            oninput="updateLigneField('${l.id}','duration',this.value)">
-        </div>
-        <div class="field">
-          <label style="font-size:.82rem;">Date 1er paiement</label>
-          <input type="date" value="${l.startDate || ''}"
-            onchange="updateLigneField('${l.id}','startDate',this.value)">
+        <div class="field" style="grid-column:1/-1;">
+          <label style="font-size:.82rem;">Montant emprunt&#233; &#224; l'origine (&#8364;) <span class="paliers-hint" style="color:var(--muted);">&mdash; facultatif, pour suivre la progression</span></label>
+          <input type="number" value="${l.initialAmount || ''}" min="0" step="1000" inputmode="decimal" placeholder="250 000"
+            oninput="updateLigneField('${l.id}','initialAmount',this.value)">
         </div>
       </div>
 
       <div class="paliers-wrap">
         <div class="paliers-header">
-          <span class="paliers-label">Paliers de mensualit&#233;s${(l.paliers||[]).length === 0 ? ' <span class="paliers-hint">(calcul auto)</span>' : ''}</span>
+          <span class="paliers-label">${several ? 'Paliers de mensualit&#233;s' : 'Mensualit&#233;'} <span class="paliers-hint">(hors assurance)</span></span>
           <button class="btn-palier" onclick="addPalier('${l.id}')">+ Palier</button>
         </div>
-        ${(l.paliers && l.paliers.length > 0)
-          ? l.paliers.map((p, pi) => `
-            <div class="palier-row">
-              <span class="palier-num">Palier ${pi + 1}</span>
-              <div class="field" style="flex:1;gap:3px;">
-                <label style="font-size:.72rem;">Dur&#233;e (mois)</label>
-                <input type="number" value="${p.duration || ''}" min="1" step="1" placeholder="120" style="min-height:36px;"
-                  oninput="updatePalierField('${l.id}','${p.id}','duration',this.value)">
-              </div>
-              <div class="field" style="flex:1;gap:3px;">
-                <label style="font-size:.72rem;">Mensualit&#233; (&#8364;)</label>
-                <input type="number" value="${p.mensualite || ''}" min="0" step="10" placeholder="800" style="min-height:36px;"
-                  oninput="updatePalierField('${l.id}','${p.id}','mensualite',this.value)">
-              </div>
-              <button class="comp-remove-btn" onclick="removePalier('${l.id}','${p.id}')" style="margin-bottom:2px;">&#10005;</button>
-            </div>`).join('')
-          : `<div class="paliers-empty">Mensualit&#233; calcul&#233;e depuis montant + taux + dur&#233;e.</div>`}
+        ${l.paliers.map((p, pi) => `
+          <div class="palier-row">
+            ${several ? `<span class="palier-num">Palier ${pi + 1}</span>` : ''}
+            <div class="field" style="flex:1;gap:3px;">
+              <label style="font-size:.72rem;">Mensualit&#233; (&#8364;)</label>
+              <input type="number" value="${p.mensualite ?? ''}" min="0" step="10" placeholder="869" style="min-height:36px;"
+                oninput="updatePalierField('${l.id}','${p.id}','mensualite',this.value)">
+            </div>
+            <div class="field" style="flex:1;gap:3px;">
+              <label style="font-size:.72rem;">${several && pi < l.paliers.length - 1 ? 'Jusqu\'&#224;' : 'Derni&#232;re &#233;ch&#233;ance'}</label>
+              <input type="month" value="${p.endDate || ''}" style="min-height:36px;"
+                onchange="updatePalierField('${l.id}','${p.id}','endDate',this.value)">
+            </div>
+            ${several ? `<button class="comp-remove-btn" onclick="removePalier('${l.id}','${p.id}')" style="margin-bottom:2px;">&#10005;</button>` : ''}
+          </div>`).join('')}
+        <div class="paliers-empty">${several
+          ? 'Saisissez uniquement les paliers &#224; venir, dans l\'ordre. Diff&#233;r&#233; total&nbsp;: mensualit&#233; 0&nbsp;&#8364;.'
+          : 'Pr&#234;t &#224; paliers ou en diff&#233;r&#233;&nbsp;? Ajoutez un palier par p&#233;riode.'}</div>
       </div>
     </div>`;
   }).join('');
@@ -337,69 +389,26 @@ function _renderLignes() {
   if (addBtn) addBtn.style.display = isImmo ? '' : 'none';
 }
 
-let _pendingSwitchMode = null;
-
-function _currentCreditFormMode() {
-  return G('cfModeSimpleBtn').classList.contains('active') ? 'simple' : 'avance';
-}
-
-function _creditFormHasData(mode) {
-  if (mode === 'simple') {
-    return !!(G('cfSimpleLm').value || G('cfSimpleRate').value ||
-              G('cfSimpleCrd').value || G('cfSimpleEndDate').value);
-  }
-  return _creditLignes.some(l => l.amount || l.rate || l.duration);
-}
-
-function _clearCreditFormMode(mode) {
-  if (mode === 'simple') {
-    G('cfSimpleLm').value      = '';
-    G('cfSimpleRate').value    = '';
-    G('cfSimpleCrd').value     = '';
-    G('cfSimpleEndDate').value = '';
-  } else {
-    _creditLignes = [{ id: _newLigneId(), name: '', amount: '', rate: '', duration: '', paliers: [] }];
-    _renderLignes();
-  }
-}
-
-function _applyCreditFormMode(mode) {
-  const simple = mode === 'simple';
-  G('cfSimpleSection').style.display = simple ? '' : 'none';
-  G('cfAvanceSection').style.display = simple ? 'none' : '';
-  G('cfModeSimpleBtn').classList.toggle('active', simple);
-  G('cfModeAvanceBtn').classList.toggle('active', !simple);
-}
-
-function setCreditFormMode(mode) {
-  const current = _currentCreditFormMode();
-  if (mode === current) return;
-  if (_creditFormHasData(current)) {
-    _pendingSwitchMode = mode;
-    G('switchCreditModeModal').style.display = 'flex';
-    return;
-  }
-  _applyCreditFormMode(mode);
-}
-
-function confirmSwitchCreditMode() {
-  const mode = _pendingSwitchMode;
-  G('switchCreditModeModal').style.display = 'none';
-  _pendingSwitchMode = null;
-  if (!mode) return;
-  _clearCreditFormMode(_currentCreditFormMode());
-  _applyCreditFormMode(mode);
-}
-
-function cancelSwitchCreditMode() {
-  G('switchCreditModeModal').style.display = 'none';
-  _pendingSwitchMode = null;
+// Ligne stockée → ligne du formulaire, ramenée à aujourd'hui :
+// CRD actuel recalculé, paliers déjà terminés retirés.
+function _ligneToForm(l) {
+  const now = _nowIdx();
+  const st  = computeLigne(l, now);
+  let paliers = (l.paliers || []).filter(p => (_palierEnd(p) ?? Infinity) > now);
+  if (!paliers.length && l.paliers?.length) paliers = [l.paliers[l.paliers.length - 1]];
+  const ref = _ymIdx(l.refDate) ?? now;
+  return {
+    id: l.id, name: l.name || '',
+    crd: Math.round(now > ref ? st.crd : (parseFloat(l.crd) || 0)),
+    rate: l.rate ?? '',
+    initialAmount: l.initialAmount || '',
+    paliers: paliers.map(p => ({ id: p.id || _newLigneId(), mensualite: p.mensualite, endDate: p.endDate })),
+  };
 }
 
 function openCreditForm(id) {
   _editingCreditId = id || null;
   const c = id ? _credits.find(x => x.id === id) : null;
-  const mode = c?.mode || 'simple';
 
   G('creditFormTitle').textContent = c ? 'Modifier le crédit' : 'Nouveau crédit';
   G('cfName').value        = c?.name             || '';
@@ -409,23 +418,9 @@ function openCreditForm(id) {
   G('cfLoyer').value       = c?.loyerPercu       || 0;
   G('cfError').textContent = '';
 
-  // Mode simplifié
-  G('cfSimpleLm').value      = c?.simpleLm      || '';
-  G('cfSimpleRate').value    = c?.simpleRate     || '';
-  G('cfSimpleCrd').value     = c?.simpleCrd      || '';
-  G('cfSimpleEndDate').value = c?.simpleEndDate  || '';
+  _creditLignes = c?.lignes?.length ? c.lignes.map(_ligneToForm) : [_emptyLigne()];
 
-  // Mode avancé
-  G('cfStartDate').value = c?.startDate || '';
-  _creditLignes = c?.lignes?.length
-    ? c.lignes.map(l => ({ ...l, paliers: (l.paliers || []).map(p => ({...p})) }))
-    : [{ id: _newLigneId(), name: '', amount: '', rate: '', duration: '', paliers: [] }];
-
-  G('cfModeSimpleBtn').onclick = () => setCreditFormMode('simple');
-  G('cfModeAvanceBtn').onclick = () => setCreditFormMode('avance');
-  setCreditFormMode(mode);
   updateCreditFormSubtype();
-  _renderLignes();
   G('creditFormPopup').classList.add('open');
 }
 
@@ -444,63 +439,56 @@ function updateCreditFormSubtype() {
   _renderLignes();
 }
 
+function _validateLignes() {
+  const now = _nowIdx();
+  for (let i = 0; i < _creditLignes.length; i++) {
+    const l = _creditLignes[i];
+    const tag = _creditLignes.length > 1 ? `Ligne ${i + 1} : ` : '';
+    if (!(parseFloat(l.crd) > 0))                        return tag + 'capital restant dû requis.';
+    if (l.rate === '' || !(parseFloat(l.rate) >= 0))    return tag + 'taux nominal requis (0 pour un PTZ).';
+    let prev = now;
+    for (let j = 0; j < l.paliers.length; j++) {
+      const p = l.paliers[j];
+      const ptag = tag + (l.paliers.length > 1 ? `palier ${j + 1} : ` : '');
+      if (p.mensualite === '' || !(parseFloat(p.mensualite) >= 0)) return ptag + 'mensualité requise (0 pour un différé total).';
+      const e = _ymIdx(p.endDate);
+      if (e === null) return ptag + (j === l.paliers.length - 1 ? 'date de dernière échéance requise.' : 'date de fin requise.');
+      if (e <= prev)  return ptag + (j === 0 ? 'la date doit être postérieure au mois en cours.' : 'les dates doivent se suivre dans l\'ordre.');
+      prev = e;
+    }
+    if (!l.paliers.some(p => parseFloat(p.mensualite) > 0)) return tag + 'au moins une mensualité doit être supérieure à 0.';
+  }
+  return null;
+}
+
 function saveCreditForm() {
   const name = G('cfName').value.trim();
   if (!name) { G('cfError').textContent = 'Le nom est requis.'; return; }
+  const err = _validateLignes();
+  if (err) { G('cfError').textContent = err; return; }
 
-  const mode = G('cfModeSimpleBtn').classList.contains('active') ? 'simple' : 'avance';
-
-  if (mode === 'simple') {
-    const lm  = parseFloat(G('cfSimpleLm').value);
-    const crd = parseFloat(G('cfSimpleCrd').value);
-    const end = G('cfSimpleEndDate').value;
-    if (!lm  || lm  <= 0) { G('cfError').textContent = 'Mensualité requise.'; return; }
-    if (!crd || crd <= 0) { G('cfError').textContent = 'Capital restant dû requis.'; return; }
-    if (!end)              { G('cfError').textContent = 'Date de fin requise.'; return; }
-  } else {
-    for (let i = 0; i < _creditLignes.length; i++) {
-      const l = _creditLignes[i];
-      const a = parseFloat(l.amount), d = parseInt(l.duration);
-      if (!a || a <= 0) { G('cfError').textContent = `Ligne ${i+1} : montant requis.`; return; }
-      if (!d || d <= 0) { G('cfError').textContent = `Ligne ${i+1} : durée requise.`; return; }
-    }
-  }
+  // Le CRD saisi vaut pour le mois en cours
+  const refDate = _idxYm(_nowIdx());
+  const isImmo  = G('cfType').value === 'immo';
+  const lignes  = (isImmo ? _creditLignes : _creditLignes.slice(0, 1)).map((l, i) => ({
+    id:            l.id,
+    name:          l.name || (_creditLignes.length > 1 ? 'Ligne ' + (i + 1) : 'Prêt principal'),
+    crd:           parseFloat(l.crd) || 0,
+    rate:          parseFloat(l.rate) || 0,
+    refDate,
+    initialAmount: parseFloat(l.initialAmount) > 0 ? parseFloat(l.initialAmount) : null,
+    paliers:       l.paliers.map(p => ({ id: p.id, mensualite: parseFloat(p.mensualite) || 0, endDate: p.endDate })),
+  }));
 
   const credit = {
     id:               _editingCreditId || ('cred_' + Date.now()),
     name,
-    mode,
+    format:           2,
     type:             G('cfType').value,
-    subtype:          G('cfType').value === 'immo' ? G('cfSubtype').value : null,
+    subtype:          isImmo ? G('cfSubtype').value : null,
     insuranceMonthly: parseFloat(G('cfInsurance').value) || 0,
     loyerPercu:       parseFloat(G('cfLoyer').value)     || 0,
-    // Champs mode simplifié
-    simpleLm:      parseFloat(G('cfSimpleLm').value)      || 0,
-    simpleRate:    parseFloat(G('cfSimpleRate').value)     || 0,
-    simpleCrd:     parseFloat(G('cfSimpleCrd').value)      || 0,
-    simpleEndDate: G('cfSimpleEndDate').value              || '',
-    simpleRefDate: (() => {
-      const existing = _editingCreditId ? _credits.find(x => x.id === _editingCreditId) : null;
-      // On ne change la date de référence que si le CRD a été modifié
-      const newCrd = parseFloat(G('cfSimpleCrd').value) || 0;
-      const oldCrd = existing?.simpleCrd || 0;
-      if (existing?.simpleRefDate && newCrd === oldCrd) return existing.simpleRefDate;
-      const now = new Date();
-      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    })(),
-    // Champs mode avancé
-    startDate:     G('cfStartDate').value,
-    lignes: _creditLignes.map((l, i) => ({
-      id:        l.id,
-      name:      l.name || ('Ligne ' + (i + 1)),
-      amount:    parseFloat(l.amount)   || 0,
-      rate:      parseFloat(l.rate)     || 0,
-      duration:  parseInt(l.duration)   || 0,
-      startDate: l.startDate            || null,
-      paliers:   (l.paliers || [])
-        .map(p => ({ id: p.id, duration: parseInt(p.duration)||0, mensualite: parseFloat(p.mensualite)||0 }))
-        .filter(p => p.duration > 0 && p.mensualite > 0),
-    })),
+    lignes,
   };
 
   if (_editingCreditId) {
@@ -544,29 +532,44 @@ function renderCreditList() {
       ? (c.subtype === 'locatif' ? '#7a5c9a' : 'var(--primary)')
       : 'var(--warn)';
 
-    const pctBar = Math.round(m.pct * 100);
-    const isSimple = c.mode === 'simple';
+    const lignes = c.lignes || [];
+    const anyChange = m.lignes.some(l => l.nextChange);
 
-    // Détail par ligne (mode avancé, > 1 ligne)
-    const lignesDetail = !isSimple && (c.lignes || []).length > 1
+    // Détail par ligne : plusieurs lignes, ou changement de palier à venir
+    const lignesDetail = (lignes.length > 1 || anyChange)
       ? `<div class="credit-lignes-detail">
-          ${c.lignes.map(l => {
-            const ll = _computeLigne(l, m.k);
+          ${lignes.map((l, i) => {
+            const ll = m.lignes[i];
+            const change = ll.nextChange
+              ? ` · puis ${euro(ll.nextChange.mensualite)}/mois dès ${_idxFr(ll.nextChange.fromIdx)}` : '';
             return `<div class="credit-ligne-row">
               <span class="clr-name">${escHtml(l.name || 'Ligne')}</span>
-              <span class="clr-info">${euro(l.amount)} · ${parseFloat(l.rate).toFixed(2)}% · ${l.duration} mois</span>
+              <span class="clr-info">${parseFloat(l.rate || 0).toFixed(2)}% · ${euro(ll.lm)}/mois${change}</span>
               <span class="clr-crd">${ll.active ? 'restant ' + euro(ll.crd) : '✓ soldé'}</span>
             </div>`;
           }).join('')}
         </div>`
       : '';
 
+    // Saisie incohérente (paliers qui ne soldent pas le prêt à la date de fin)
+    const warns = lignes.map(l => {
+      const w = ligneCoherence(l);
+      if (!w) return '';
+      const who = lignes.length > 1 ? escHtml(l.name || 'Ligne') + ' : ' : '';
+      return w.kind === 'reste'
+        ? `${who}il resterait ${euro(w.amount)} à la dernière échéance. Vérifiez taux, mensualités et dates (normal pour un prêt in fine).`
+        : `${who}le prêt serait soldé dès ${_idxFr(w.idx)}, avant la date de fin saisie. Vérifiez taux, mensualités et dates.`;
+    }).filter(Boolean);
+
+    const pctBar = m.pct !== null ? Math.round(m.pct * 100) : null;
+    const endLabel = isFinite(m.lastIdx) ? _idxFr(m.lastIdx) : '—';
+
     return `<div class="credit-card">
       <div class="credit-card-head">
         <div>
           <div class="credit-name">${escHtml(c.name)}</div>
           <span class="credit-type-badge" style="color:${typeColor};border-color:${typeColor}55;background:${typeColor}12;">${typeLabel}</span>
-          ${(c.lignes || []).length > 1 ? `<span class="credit-type-badge" style="color:var(--muted);border-color:var(--border);background:var(--surface-2);margin-left:4px;">${c.lignes.length} lignes</span>` : ''}
+          ${lignes.length > 1 ? `<span class="credit-type-badge" style="color:var(--muted);border-color:var(--border);background:var(--surface-2);margin-left:4px;">${lignes.length} lignes</span>` : ''}
         </div>
         <div class="credit-actions">
           <button class="pli-btn" onclick="openCreditForm('${c.id}')" title="Modifier">✏</button>
@@ -574,19 +577,20 @@ function renderCreditList() {
         </div>
       </div>
       ${lignesDetail}
+      ${warns.map(w => `<div class="hint" style="color:var(--warn);margin:6px 0;">⚠ ${w}</div>`).join('')}
       ${c.subtype === 'locatif' && c.loyerPercu > 0 ? `
       <div class="credit-loyer-row">
         <span>Loyer perçu</span>
         <span style="color:var(--success);font-weight:700;">${euro(c.loyerPercu)}/mois</span>
         <span style="color:var(--muted);font-size:.75rem;">Effort mensuel net : ${euro(Math.max(m.totM - c.loyerPercu, 0))}/mois</span>
       </div>` : ''}
-      ${isSimple ? '' : `
+      ${pctBar !== null ? `
       <div class="credit-progress-wrap">
         <div class="credit-progress-bar" style="width:${pctBar}%"></div>
-      </div>`}
-      <div class="credit-progress-label">${isSimple
-        ? `${m.n} mois restants · échéance ${c.simpleEndDate ? c.simpleEndDate.split('-').reverse().join('/') : '—'}`
-        : `${pctBar}% remboursé · mensualité ${m.k} / ${m.n}`
+      </div>` : ''}
+      <div class="credit-progress-label">${m.active
+        ? `${m.n} mois restants · dernière échéance ${endLabel}${pctBar !== null ? ` · ${pctBar}% du capital remboursé` : ''}`
+        : `✓ Soldé · dernière échéance ${endLabel}`
       }</div>
       <div class="credit-metrics">
         <div class="credit-metric">
@@ -597,23 +601,14 @@ function renderCreditList() {
           <div class="cm-label">Capital restant</div>
           <div class="cm-value">${euro(m.crd)}</div>
         </div>
-        ${isSimple ? `
-        <div class="credit-metric">
-          <div class="cm-label">Taux nominal</div>
-          <div class="cm-value">${parseFloat(c.simpleRate || 0).toFixed(2)}%</div>
-        </div>
         <div class="credit-metric">
           <div class="cm-label">Intérêts restants</div>
           <div class="cm-value cm-warn">${euro(m.interestRemaining)}</div>
-        </div>` : `
-        <div class="credit-metric">
-          <div class="cm-label">Déjà remboursé</div>
-          <div class="cm-value">${euro(m.paidTotal)}</div>
         </div>
         <div class="credit-metric">
-          <div class="cm-label">Coût total crédit</div>
-          <div class="cm-value cm-warn">${euro(m.totalCost)}</div>
-        </div>`}
+          <div class="cm-label">Coût restant (int. + assur.)</div>
+          <div class="cm-value cm-warn">${euro(m.costRemaining)}</div>
+        </div>
       </div>
     </div>`;
   }).join('');
@@ -820,13 +815,17 @@ function importParsedCredit() {
   if (_creditLignes.length > 0) {
     const l = _creditLignes[0];
     l.name = 'Prêt principal';
-    if (data.amount)   l.amount   = Math.round(data.amount);
-    if (data.duration) l.duration = data.duration;
+    if (data.crd)     l.crd           = Math.round(data.crd);
+    if (data.amount)  l.initialAmount = Math.round(data.amount);
+    const remaining = data.hasDates ? data.totalRows - data.currentRow : 0;
+    l.paliers = [{ id: _newLigneId(), mensualite: data.payment ? Math.round(data.payment * 100) / 100 : '',
+                   endDate: remaining > 0 ? _idxYm(_nowIdx() + remaining) : '' }];
 
-    // Retrouver le taux par bisection
+    // Retrouver le taux par bisection (borne haute 20 % : l'ancienne borne à 3 %
+    // plafonnait à tort les prêts récents)
     if (data.payment && data.amount && data.duration) {
       const P = data.amount, m = data.payment, n = data.duration;
-      let lo = 0.00001, hi = 3;
+      let lo = 0.00001, hi = 20;
       for (let i = 0; i < 120; i++) {
         const mid = (lo + hi) / 2;
         const r   = mid / 100 / 12;
